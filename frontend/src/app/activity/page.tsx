@@ -5,7 +5,7 @@ import { createPublicClient, http } from "viem";
 import { arcTestnet } from "@/config/wagmi";
 import { REGISTRY_ADDRESS, REGISTRY_ABI } from "@/config/contract";
 import Link from "next/link";
-import { ConnectKitButton } from "connectkit";
+import { WalletButton } from "@/components/WalletButton";
 
 interface ActivityItem {
   type: "register" | "transfer" | "payment";
@@ -18,6 +18,8 @@ interface ActivityItem {
   value?: string;
 }
 
+const PAGE_SIZE = 10;
+
 const client = createPublicClient({
   chain: arcTestnet,
   transport: http(),
@@ -25,20 +27,27 @@ const client = createPublicClient({
 
 export default function ActivityPage() {
   const [activities, setActivities] = useState<ActivityItem[]>([]);
+  const [nameMap, setNameMap] = useState<Map<string, string>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [page, setPage] = useState(1);
 
   useEffect(() => {
     fetchActivity();
   }, []);
 
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery]);
+
   async function getLogsInChunks(
-    eventName: "NameRegistered" | "NameTransferred",
+    eventName: "NameRegistered" | "NameTransferred" | "Payment",
     fromBlock: bigint,
     toBlock: bigint,
   ) {
     const CHUNK = 9999n;
-    const allLogs: Awaited<ReturnType<typeof client.getContractEvents>>= [];
+    const allLogs: Awaited<ReturnType<typeof client.getContractEvents>> = [];
     let start = fromBlock;
     while (start <= toBlock) {
       const end = start + CHUNK > toBlock ? toBlock : start + CHUNK;
@@ -60,13 +69,12 @@ export default function ActivityPage() {
       setLoading(true);
       setError("");
       const currentBlock = await client.getBlockNumber();
-
-      // Find the deploy block by doing a binary search, or just scan last 50k in chunks
       const fromBlock = currentBlock > 50000n ? currentBlock - 50000n : 0n;
 
-      const [regLogs, transferLogs] = await Promise.all([
+      const [regLogs, transferLogs, paymentLogs] = await Promise.all([
         getLogsInChunks("NameRegistered", fromBlock, currentBlock),
         getLogsInChunks("NameTransferred", fromBlock, currentBlock),
+        getLogsInChunks("Payment", fromBlock, currentBlock),
       ]);
 
       const items: ActivityItem[] = [];
@@ -102,24 +110,58 @@ export default function ActivityPage() {
         });
       }
 
-      // Fetch timestamps
+      for (const log of paymentLogs) {
+        const l = log as unknown as {
+          transactionHash: string;
+          blockNumber: bigint;
+          args: { from?: string; to?: string; name?: string; amount?: bigint };
+        };
+        const amt = l.args.amount ?? 0n;
+        items.push({
+          type: "payment",
+          txHash: l.transactionHash,
+          blockNumber: l.blockNumber,
+          name: l.args.name,
+          from: l.args.from,
+          to: l.args.to,
+          value: formatUsdc(amt),
+        });
+      }
+
       const blockNumbers = [...new Set(items.map((i) => i.blockNumber))];
       const blockMap = new Map<bigint, number>();
-
       await Promise.all(
         blockNumbers.map(async (bn) => {
           try {
             const block = await client.getBlock({ blockNumber: bn });
             blockMap.set(bn, Number(block.timestamp));
-          } catch {
-            // skip
-          }
-        })
+          } catch {}
+        }),
       );
-
       for (const item of items) {
         item.timestamp = blockMap.get(item.blockNumber);
       }
+
+      const allAddrs = new Set<string>();
+      for (const item of items) {
+        if (item.from) allAddrs.add(item.from);
+        if (item.to) allAddrs.add(item.to);
+      }
+      const resolved = new Map<string, string>();
+      await Promise.all(
+        [...allAddrs].map(async (addr) => {
+          try {
+            const name = await client.readContract({
+              address: REGISTRY_ADDRESS,
+              abi: REGISTRY_ABI,
+              functionName: "reverseLookup",
+              args: [addr as `0x${string}`],
+            });
+            if (name) resolved.set(addr, name as string);
+          } catch {}
+        }),
+      );
+      setNameMap(resolved);
 
       items.sort((a, b) => Number(b.blockNumber - a.blockNumber));
       setActivities(items);
@@ -130,6 +172,25 @@ export default function ActivityPage() {
       setLoading(false);
     }
   }
+
+  function matchesSearch(item: ActivityItem): boolean {
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.trim().toLowerCase();
+    if (item.name?.toLowerCase().includes(q)) return true;
+    if (item.from?.toLowerCase().includes(q)) return true;
+    if (item.to?.toLowerCase().includes(q)) return true;
+    for (const [addr, name] of nameMap) {
+      if (name.toLowerCase().includes(q)) {
+        if (item.from?.toLowerCase() === addr.toLowerCase()) return true;
+        if (item.to?.toLowerCase() === addr.toLowerCase()) return true;
+      }
+    }
+    return false;
+  }
+
+  const filtered = activities.filter(matchesSearch);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const paginated = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   return (
     <>
@@ -149,50 +210,78 @@ export default function ActivityPage() {
             >
               Home
             </Link>
-            <ConnectKitButton />
+            <WalletButton />
           </div>
         </div>
       </nav>
 
-      <main className="flex-1 flex flex-col items-center pt-28 px-4 pb-16">
+      <main className="flex-1 flex flex-col items-center pt-32 px-4 pb-16">
+        <section className="text-center mb-10 animate-in">
+          <h1 className="text-5xl sm:text-6xl font-bold mb-4 bg-gradient-to-r from-white via-indigo-200 to-purple-300 bg-clip-text text-transparent">
+            ArcPay Explorer
+          </h1>
+          <p className="text-lg text-slate-400">
+            All registrations and payments on ArcPay
+          </p>
+        </section>
+
         <section className="w-full max-w-3xl animate-in">
-          <div className="flex items-center justify-between mb-8">
-            <div>
-              <h1 className="text-3xl font-bold text-white">Activity</h1>
-              <p className="text-slate-400 text-sm mt-1">
-                Recent transactions on ArcPay
-              </p>
+          {/* Search + Refresh */}
+          <div className="flex items-center gap-3 mb-6">
+            <div className="flex-1 glass-strong rounded-xl p-2 flex items-center gap-3">
+              <svg
+                className="w-4 h-4 text-slate-500 shrink-0 ml-3"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+                />
+              </svg>
+              <input
+                type="text"
+                placeholder="Filter by username or wallet address..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full py-1.5 bg-transparent text-white placeholder-slate-500 focus:outline-none text-sm"
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery("")}
+                  className="text-slate-500 hover:text-slate-300 transition mr-2"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              )}
             </div>
             <button
               onClick={fetchActivity}
               disabled={loading}
-              className="px-4 py-2 rounded-lg glass text-sm text-slate-300 hover:text-white hover:bg-white/10 transition"
+              className="px-4 py-3 rounded-xl glass text-sm text-slate-300 hover:text-white hover:bg-white/10 transition shrink-0"
             >
               {loading ? (
-                <svg
-                  className="w-4 h-4 animate-spin"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                >
-                  <circle
-                    className="opacity-25"
-                    cx="12"
-                    cy="12"
-                    r="10"
-                    stroke="currentColor"
-                    strokeWidth="4"
-                  />
-                  <path
-                    className="opacity-75"
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-                  />
+                <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                 </svg>
               ) : (
                 "Refresh"
               )}
             </button>
           </div>
+
+          {/* Filter info */}
+          {searchQuery && (
+            <p className="text-xs text-slate-500 mb-4">
+              Showing {filtered.length} result{filtered.length !== 1 ? "s" : ""} for &quot;{searchQuery}&quot;
+            </p>
+          )}
 
           {error && (
             <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm mb-6">
@@ -203,10 +292,7 @@ export default function ActivityPage() {
           {loading && activities.length === 0 ? (
             <div className="space-y-4">
               {[...Array(5)].map((_, i) => (
-                <div
-                  key={i}
-                  className="glass-strong rounded-xl p-5 animate-pulse"
-                >
+                <div key={i} className="glass-strong rounded-xl p-5 animate-pulse">
                   <div className="flex items-center gap-4">
                     <div className="w-10 h-10 rounded-full bg-white/5" />
                     <div className="flex-1 space-y-2">
@@ -217,7 +303,7 @@ export default function ActivityPage() {
                 </div>
               ))}
             </div>
-          ) : activities.length === 0 ? (
+          ) : filtered.length === 0 ? (
             <div className="glass-strong rounded-2xl p-12 text-center">
               <svg
                 className="w-12 h-12 text-slate-600 mx-auto mb-4"
@@ -232,14 +318,64 @@ export default function ActivityPage() {
                   d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"
                 />
               </svg>
-              <p className="text-slate-500">No activity yet</p>
+              <p className="text-slate-500">
+                {searchQuery ? "No matching activity found" : "No activity yet"}
+              </p>
             </div>
           ) : (
-            <div className="space-y-3">
-              {activities.map((item, i) => (
-                <ActivityCard key={`${item.txHash}-${i}`} item={item} />
-              ))}
-            </div>
+            <>
+              <div className="space-y-3">
+                {paginated.map((item, i) => (
+                  <ActivityCard key={`${item.txHash}-${i}`} item={item} nameMap={nameMap} />
+                ))}
+              </div>
+
+              {/* Pagination */}
+              {totalPages > 1 && (
+                <div className="flex items-center justify-center gap-2 mt-8">
+                  <button
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    disabled={page === 1}
+                    className="px-3 py-2 rounded-lg glass text-sm text-slate-300 hover:text-white hover:bg-white/10 transition disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    ← Prev
+                  </button>
+
+                  {Array.from({ length: totalPages }, (_, i) => i + 1)
+                    .filter((p) => p === 1 || p === totalPages || Math.abs(p - page) <= 1)
+                    .reduce<(number | "...")[]>((acc, p, idx, arr) => {
+                      if (idx > 0 && p - arr[idx - 1] > 1) acc.push("...");
+                      acc.push(p);
+                      return acc;
+                    }, [])
+                    .map((p, i) =>
+                      p === "..." ? (
+                        <span key={`dots-${i}`} className="px-2 text-slate-600">...</span>
+                      ) : (
+                        <button
+                          key={p}
+                          onClick={() => setPage(p)}
+                          className={`w-10 h-10 rounded-lg text-sm font-medium transition ${
+                            p === page
+                              ? "bg-indigo-500/20 text-indigo-300 border border-indigo-500/30"
+                              : "glass text-slate-400 hover:text-white hover:bg-white/10"
+                          }`}
+                        >
+                          {p}
+                        </button>
+                      ),
+                    )}
+
+                  <button
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    disabled={page === totalPages}
+                    className="px-3 py-2 rounded-lg glass text-sm text-slate-300 hover:text-white hover:bg-white/10 transition disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    Next →
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </section>
       </main>
@@ -247,7 +383,27 @@ export default function ActivityPage() {
   );
 }
 
-function ActivityCard({ item }: { item: ActivityItem }) {
+function addrName(addr: string, nameMap: Map<string, string>) {
+  return nameMap.get(addr) || null;
+}
+
+function UserLink({ addr, nameMap }: { addr: string; nameMap: Map<string, string> }) {
+  const name = addrName(addr, nameMap);
+  if (name) {
+    return (
+      <Link
+        href={`/pay/${name}`}
+        className="hover:underline underline-offset-2"
+        onClick={(e) => e.stopPropagation()}
+      >
+        @{name}
+      </Link>
+    );
+  }
+  return <span>{shortAddr(addr)}</span>;
+}
+
+function ActivityCard({ item, nameMap }: { item: ActivityItem; nameMap: Map<string, string> }) {
   const icon = {
     register: {
       bg: "from-emerald-500 to-green-600",
@@ -290,14 +446,8 @@ function ActivityCard({ item }: { item: ActivityItem }) {
   const timeAgo = item.timestamp ? formatTimeAgo(item.timestamp) : "";
 
   return (
-    <a
-      href={`https://testnet.arcscan.app/tx/${item.txHash}`}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="block glass-strong rounded-xl p-5 hover:bg-white/[0.04] transition group"
-    >
+    <div className="glass-strong rounded-xl p-5 hover:bg-white/[0.04] transition">
       <div className="flex items-center gap-4">
-        {/* Icon */}
         <div
           className={`w-10 h-10 rounded-full bg-gradient-to-br ${icon.bg} flex items-center justify-center shrink-0`}
         >
@@ -311,34 +461,51 @@ function ActivityCard({ item }: { item: ActivityItem }) {
           </svg>
         </div>
 
-        {/* Content */}
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-1">
+          <div className="flex items-center gap-2 mb-1 flex-wrap">
             <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-white/5 text-slate-300">
               {icon.label}
             </span>
-            {item.name && (
-              <span className="text-white font-semibold">@{item.name}</span>
+            {item.type === "payment" && (
+              <>
+                <span className="text-indigo-300 font-semibold">
+                  <UserLink addr={item.from!} nameMap={nameMap} />
+                </span>
+                <span className="text-slate-500">→</span>
+                <span className="text-emerald-300 font-semibold">
+                  <UserLink addr={item.to!} nameMap={nameMap} />
+                </span>
+                <span className="text-white font-semibold">{item.value} USDC</span>
+              </>
             )}
-            {item.value && (
+            {item.type === "register" && item.name && (
               <span className="text-white font-semibold">
-                {item.value} USDC
+                <Link href={`/pay/${item.name}`} className="hover:underline underline-offset-2">
+                  @{item.name}
+                </Link>
+              </span>
+            )}
+            {item.type === "transfer" && item.name && (
+              <span className="text-white font-semibold">
+                <Link href={`/pay/${item.name}`} className="hover:underline underline-offset-2">
+                  @{item.name}
+                </Link>
               </span>
             )}
           </div>
           <div className="flex items-center gap-2 text-xs text-slate-500">
             {item.type === "register" && item.to && (
-              <span>by {shortAddr(item.to)}</span>
+              <span>by <span className="text-slate-300"><UserLink addr={item.to} nameMap={nameMap} /></span></span>
             )}
             {item.type === "transfer" && (
               <span>
-                {shortAddr(item.from!)} → {shortAddr(item.to!)}
+                <span className="text-slate-300"><UserLink addr={item.from!} nameMap={nameMap} /></span>
+                {" → "}
+                <span className="text-slate-300"><UserLink addr={item.to!} nameMap={nameMap} /></span>
               </span>
             )}
             {item.type === "payment" && (
-              <span>
-                {shortAddr(item.from!)} → {shortAddr(item.to!)}
-              </span>
+              <span>by <span className="text-indigo-300"><UserLink addr={item.from!} nameMap={nameMap} /></span></span>
             )}
             {timeAgo && (
               <>
@@ -349,27 +516,41 @@ function ActivityCard({ item }: { item: ActivityItem }) {
           </div>
         </div>
 
-        {/* Arrow */}
-        <svg
-          className="w-4 h-4 text-slate-600 group-hover:text-slate-400 transition shrink-0"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
+        <a
+          href={`https://testnet.arcscan.app/tx/${item.txHash}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="w-9 h-9 rounded-lg glass flex items-center justify-center text-slate-500 hover:text-indigo-300 hover:bg-white/10 transition shrink-0"
+          title="View on ArcScan"
         >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={2}
-            d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
-          />
-        </svg>
+          <svg
+            className="w-4 h-4"
+            fill="none"
+            stroke="currentColor"
+            viewBox="0 0 24 24"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
+            />
+          </svg>
+        </a>
       </div>
-    </a>
+    </div>
   );
 }
 
 function shortAddr(addr: string) {
   return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+}
+
+function formatUsdc(wei: bigint): string {
+  const whole = wei / 10n ** 18n;
+  const frac = wei % 10n ** 18n;
+  const fracStr = frac.toString().padStart(18, "0").slice(0, 4).replace(/0+$/, "");
+  return fracStr ? `${whole}.${fracStr}` : whole.toString();
 }
 
 function formatTimeAgo(timestamp: number) {

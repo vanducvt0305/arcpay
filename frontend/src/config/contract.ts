@@ -10,6 +10,13 @@ export const REGISTRY_ABI = [
     type: "function",
   },
   {
+    inputs: [{ name: "name", type: "string" }],
+    name: "pay",
+    outputs: [],
+    stateMutability: "payable",
+    type: "function",
+  },
+  {
     inputs: [
       { name: "name", type: "string" },
       { name: "to", type: "address" },
@@ -52,6 +59,17 @@ export const REGISTRY_ABI = [
       { indexed: true, name: "to", type: "address" },
     ],
     name: "NameTransferred",
+    type: "event",
+  },
+  {
+    anonymous: false,
+    inputs: [
+      { indexed: true, name: "from", type: "address" },
+      { indexed: true, name: "to", type: "address" },
+      { indexed: false, name: "name", type: "string" },
+      { indexed: false, name: "amount", type: "uint256" },
+    ],
+    name: "Payment",
     type: "event",
   },
 ] as const;

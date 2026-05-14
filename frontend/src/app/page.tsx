@@ -1,20 +1,19 @@
 "use client";
 
-import { useState } from "react";
-import {
-  useAccount,
-  useReadContract,
-  useWriteContract,
-  useWaitForTransactionReceipt,
-} from "wagmi";
-import { ConnectKitButton } from "connectkit";
+import { useEffect, useState } from "react";
+import { useAccount, useBalance, useReadContract, useSwitchChain } from "wagmi";
 import Link from "next/link";
+import { WalletButton } from "@/components/WalletButton";
 import { REGISTRY_ADDRESS, REGISTRY_ABI } from "@/config/contract";
+import { arcTestnet } from "@/config/wagmi";
+import { useSendTx } from "@/hooks/useSendTx";
+import { parseContractError } from "@/lib/errors";
 
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
 
 export default function Home() {
   const { address, isConnected } = useAccount();
+  const { switchChain } = useSwitchChain();
   const [searchQuery, setSearchQuery] = useState("");
   const [searched, setSearched] = useState(false);
   const [registerName, setRegisterName] = useState("");
@@ -27,7 +26,7 @@ export default function Home() {
     query: { enabled: false },
   });
 
-  const { data: myName } = useReadContract({
+  const { data: myName, refetch: refetchMyName } = useReadContract({
     address: REGISTRY_ADDRESS,
     abi: REGISTRY_ABI,
     functionName: "reverseLookup",
@@ -35,10 +34,34 @@ export default function Home() {
     query: { enabled: !!address },
   });
 
-  const { writeContract, data: txHash, isPending } = useWriteContract();
+  const { data: balance } = useBalance({
+    address,
+    chainId: arcTestnet.id,
+    query: { enabled: !!address },
+  });
 
-  const { isLoading: isConfirming, isSuccess } =
-    useWaitForTransactionReceipt({ hash: txHash });
+  const {
+    send,
+    hash: txHash,
+    isSigning,
+    isConfirming,
+    isPending,
+    isSuccess,
+    error: txError,
+    reset: resetWrite,
+    wrongChain,
+  } = useSendTx();
+
+  useEffect(() => {
+    resetWrite();
+    setRegisterName("");
+  }, [address, resetWrite]);
+
+  useEffect(() => {
+    if (isSuccess) refetchMyName();
+  }, [isSuccess, refetchMyName]);
+
+  const hasNoGas = balance && balance.value === BigInt(0);
 
   async function handleSearch() {
     if (!searchQuery.trim()) return;
@@ -46,18 +69,24 @@ export default function Home() {
     await refetchResolve();
   }
 
-  function handleRegister() {
+  async function handleRegister() {
     if (!registerName.trim()) return;
-    writeContract({
-      address: REGISTRY_ADDRESS,
-      abi: REGISTRY_ABI,
-      functionName: "register",
-      args: [registerName.toLowerCase()],
-    });
+    resetWrite();
+    try {
+      await send({
+        address: REGISTRY_ADDRESS,
+        abi: REGISTRY_ABI,
+        functionName: "register",
+        args: [registerName.toLowerCase()],
+      });
+    } catch {
+      // Surfaced via txError below
+    }
   }
 
   const found = resolvedAddress && resolvedAddress !== ZERO_ADDR;
   const notFound = searched && resolvedAddress === ZERO_ADDR;
+  const errorMessage = parseContractError(txError);
 
   return (
     <>
@@ -76,14 +105,14 @@ export default function Home() {
               href="/activity"
               className="text-sm text-slate-400 hover:text-white transition"
             >
-              Activity
+              Explorer
             </Link>
             {isConnected && myName && (
               <span className="text-sm text-indigo-300 font-medium">
                 @{myName}
               </span>
             )}
-            <ConnectKitButton />
+            <WalletButton />
           </div>
         </div>
       </nav>
@@ -199,6 +228,23 @@ export default function Home() {
                 3–20 characters, lowercase letters, numbers, and underscores only.
               </p>
 
+              {wrongChain && (
+                <div className="mb-4">
+                  <button
+                    onClick={() => switchChain({ chainId: arcTestnet.id })}
+                    className="w-full py-3 rounded-xl font-medium text-white bg-amber-600 hover:bg-amber-500 transition"
+                  >
+                    Switch to Arc Testnet
+                  </button>
+                </div>
+              )}
+
+              {!wrongChain && hasNoGas && (
+                <div className="mb-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 text-sm">
+                  Your wallet has 0 USDC on Arc Testnet. You need gas to register.
+                </div>
+              )}
+
               <div className="flex gap-3">
                 <div className="flex-1 relative">
                   <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 text-lg">
@@ -220,17 +266,17 @@ export default function Home() {
                 <button
                   onClick={handleRegister}
                   disabled={
-                    isPending || isConfirming || registerName.length < 3
+                    isPending || registerName.length < 3 || !!hasNoGas || wrongChain
                   }
                   className="btn-success px-8 py-3.5 rounded-xl text-white font-medium"
                 >
-                  {isPending || isConfirming ? (
+                  {isPending ? (
                     <span className="flex items-center gap-2">
                       <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">
                         <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                         <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                       </svg>
-                      Registering
+                      {isConfirming ? "Confirming" : isSigning ? "Sign in wallet" : "Registering"}
                     </span>
                   ) : (
                     "Register"
@@ -238,9 +284,36 @@ export default function Home() {
                 </button>
               </div>
 
+              {isPending && (
+                <div className="mt-4 flex items-center justify-between">
+                  {txHash && (
+                    <a
+                      href={`https://testnet.arcscan.app/tx/${txHash}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-xs text-indigo-400 hover:text-indigo-300 transition truncate"
+                    >
+                      View on Explorer: {txHash.slice(0, 10)}...
+                    </a>
+                  )}
+                  <button
+                    onClick={resetWrite}
+                    className="text-xs text-slate-500 hover:text-slate-300 transition ml-auto"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+
               {isSuccess && (
                 <div className="mt-4 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm animate-in">
                   Username registered successfully!
+                </div>
+              )}
+
+              {errorMessage && (
+                <div className="mt-4 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm animate-in">
+                  {errorMessage}
                 </div>
               )}
             </div>

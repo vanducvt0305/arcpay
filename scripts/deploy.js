@@ -17,7 +17,7 @@ const factory = new ethers.ContractFactory(artifact.abi, artifact.bytecode, wall
 
 console.log("Sending deploy tx...");
 const registry = await factory.deploy({
-  gasLimit: 1_000_000,
+  gasLimit: 2_000_000,
   maxFeePerGas: ethers.parseUnits("50", "gwei"),
   maxPriorityFeePerGas: ethers.parseUnits("2", "gwei"),
 });

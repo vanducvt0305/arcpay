@@ -7,6 +7,7 @@ contract ArcPayRegistry {
 
     event NameRegistered(string indexed nameHash, string name, address indexed owner);
     event NameTransferred(string indexed nameHash, string name, address indexed from, address indexed to);
+    event Payment(address indexed from, address indexed to, string name, uint256 amount);
 
     error NameTaken();
     error NameTooShort();
@@ -14,6 +15,8 @@ contract ArcPayRegistry {
     error InvalidCharacter();
     error AlreadyHasName();
     error NotOwner();
+    error NameNotFound();
+    error PaymentFailed();
 
     modifier validName(string calldata name) {
         bytes memory b = bytes(name);
@@ -48,6 +51,14 @@ contract ArcPayRegistry {
         _reverse[to] = name;
 
         emit NameTransferred(name, name, msg.sender, to);
+    }
+
+    function pay(string calldata name) external payable {
+        address to = _names[name];
+        if (to == address(0)) revert NameNotFound();
+        (bool ok,) = to.call{value: msg.value}("");
+        if (!ok) revert PaymentFailed();
+        emit Payment(msg.sender, to, name, msg.value);
     }
 
     function resolve(string calldata name) external view returns (address) {
