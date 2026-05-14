@@ -1,0 +1,29 @@
+{
+  "name": "arcpay",
+  "version": "1.0.0",
+  "description": "Username registry on Arc testnet — resolve human-readable names to wallet addresses",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vanducvt0305/arcpay.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/vanducvt0305/arcpay/issues"
+  },
+  "homepage": "https://github.com/vanducvt0305/arcpay#readme",
+  "devDependencies": {
+    "@nomicfoundation/hardhat-ethers": "^4.0.11",
+    "ethers": "^6.16.0",
+    "hardhat": "^3.4.5"
+  },
+  "type": "module",
+  "dependencies": {
+    "dotenv": "^17.4.2"
+  }
+}
