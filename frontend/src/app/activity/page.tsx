@@ -72,23 +72,33 @@ export default function ActivityPage() {
       const items: ActivityItem[] = [];
 
       for (const log of regLogs) {
+        const l = log as unknown as {
+          transactionHash: string;
+          blockNumber: bigint;
+          args: { name?: string; owner?: string };
+        };
         items.push({
           type: "register",
-          txHash: log.transactionHash,
-          blockNumber: log.blockNumber,
-          name: (log.args as { name?: string }).name,
-          to: (log.args as { owner?: string }).owner,
+          txHash: l.transactionHash,
+          blockNumber: l.blockNumber,
+          name: l.args.name,
+          to: l.args.owner,
         });
       }
 
       for (const log of transferLogs) {
+        const l = log as unknown as {
+          transactionHash: string;
+          blockNumber: bigint;
+          args: { name?: string; from?: string; to?: string };
+        };
         items.push({
           type: "transfer",
-          txHash: log.transactionHash,
-          blockNumber: log.blockNumber,
-          name: (log.args as { name?: string }).name,
-          from: (log.args as { from?: string }).from,
-          to: (log.args as { to?: string }).to,
+          txHash: l.transactionHash,
+          blockNumber: l.blockNumber,
+          name: l.args.name,
+          from: l.args.from,
+          to: l.args.to,
         });
       }
 
